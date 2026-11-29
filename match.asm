@@ -68,7 +68,7 @@ _line_matches:
         pusha
 
         ;
-        ; Substring search (whole is not handled yet).
+        ; Substring search, then the word-boundary check when whole != 0.
         ; Registers: ebx = line, edx = current start. The last start lives
         ; in [ebp-4] so eax/ecx stay free for the folding loop.
         ;
@@ -92,7 +92,7 @@ _line_matches:
 
         test    ecx, ecx        ; patlen 0 -> ZF=1, so empty pat matches
         repe    cmpsb           ; compare while equal and ecx != 0
-        je      .found          ; ZF=1: all patlen bytes were equal
+        je      .matched        ; ZF=1: all patlen bytes were equal
         jmp     .next
 
         ; Folding path: repe cmpsb compares raw bytes, so compare one byte
@@ -100,7 +100,7 @@ _line_matches:
         ; is never written, so the original line is still what gets printed.
 .fold:
         test    ecx, ecx
-        jz      .found          ; guard: the loop below compares before it
+        jz      .matched        ; guard: the loop below compares before it
                                 ; checks the count, so patlen 0 skips it
 .fold_loop:
         lodsb                   ; al = pat byte, esi++
@@ -121,7 +121,34 @@ _line_matches:
         cmp     al, ah
         jne     .next           ; mismatch: try the next start
         loop    .fold_loop      ; ecx--, repeat until all bytes matched
-                                ; falls through to .found
+                                ; falls through to .matched
+
+        ; Word-boundary check, shared by both paths. edx = start of the
+        ; match. It is a whole word when:
+        ;   start == 0, or line[start-1] is not a word char, and
+        ;   start+patlen == linelen, or line[start+patlen] is not a word char
+        ; A failed check is not the end: .next tries later starts, since a
+        ; later position may still be a whole word. The empty pattern goes
+        ; through the same rule: on an empty line start 0 passes both
+        ; sides, on "a b" every start has a word char on one side.
+.matched:
+        cmp     dword [ebp+28], 0
+        je      .found          ; whole == 0: any match counts
+
+        test    edx, edx
+        jz      .check_after    ; start 0: nothing before, side passes
+        mov     al, [ebx+edx-1] ; al = byte before the match
+        call    is_word
+        jc      .next           ; word char before: not a whole word
+
+.check_after:
+        mov     eax, edx
+        add     eax, [ebp+20]   ; eax = start + patlen, one past the match
+        cmp     eax, [ebp+12]
+        je      .found          ; match ends the line: nothing after
+        mov     al, [ebx+eax]   ; al = byte after the match
+        call    is_word
+        jc      .next           ; word char after: not a whole word
 
 .found:
         popa                    ; restore ebx, esi, edi
@@ -137,4 +164,31 @@ _line_matches:
         popa
         mov     eax, 0
         leave
+        ret
+
+;
+; is_word: CF = 1 if al is a word character (A-Z, a-z, 0-9, _), else
+; CF = 0. Internal helper, not exported. Reads al only, changes no
+; register besides the flags.
+;
+is_word:
+        cmp     al, '_'
+        je      .yes
+        cmp     al, '0'
+        jb      .no
+        cmp     al, '9'
+        jbe     .yes
+        cmp     al, 'A'
+        jb      .no
+        cmp     al, 'Z'
+        jbe     .yes
+        cmp     al, 'a'
+        jb      .no
+        cmp     al, 'z'
+        jbe     .yes
+.no:
+        clc
+        ret
+.yes:
+        stc
         ret
