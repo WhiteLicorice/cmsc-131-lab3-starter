@@ -138,8 +138,51 @@ did about it.
 
 ### Known issues
 
-- 
+- **`-i` folds ASCII letters only.** Bytes of 0x80 and above are compared
+  as raw bytes, so `É` does not match `é`. The folding loop only adds 32 to
+  `A`-`Z`. This agrees with `LC_ALL=C grep`, which the gate uses, so we left
+  it.
+- **CRLF files keep the `\r` in the line.** `index_lines` cuts at `\n`
+  only, so `\r` counts toward the length and is printed back. The gate's
+  `diff --strip-trailing-cr` hides it. `-w` treats `\r` as a non-word byte, so `x\r`
+  matches `-w x`, as in grep. We did
+  not strip it, since grep prints it too.
+- **Files of `INT_MAX` bytes or more are refused.** The driver allocates
+  `len + 1` index entries, so it rejects them. This is in `driver.c`, which
+  we may not modify, so we left it.
+- **`int_to_dec` takes non-negative input only.** It uses unsigned `div`,
+  so a negative `n` prints as a large unsigned number. The driver only
+  passes counts and line numbers, so it never happens.
 
 ### Quirks
 
-- 
+- **`cat` matches `concatenate`.** The pattern is a literal substring, so
+  the match is correct. `-w` is what excludes it. The oracle is the
+  grep on the machine, not our expectation.
+- **A failed `-w` check does not end the search.** `concatenate` fails at
+  offset 3, but a later start can still be a whole word. `.matched` jumps to
+  `.next` on a failed check, so the scan continues.
+- **The empty pattern reached `repe cmpsb` with a stale ZF.** With
+  `ecx = 0` the `rep` runs nothing and `je` read whatever came before. We
+  put `test ecx, ecx` before it, which sets ZF. The folding path has its own
+  `jz .matched` guard, since it compares before it checks the count.
+- **A pattern longer than the line would run off the buffer.**
+  `linelen - patlen` is negative, and an unsigned jump reads it as huge. The
+  bound uses `jl` and `jg`, so the scan is skipped.
+- **`-c -v ""` prints nothing, but `-c -v -w ""` prints a count.** This is
+  grep's behaviour and `driver.c` reproduces it. Under `-w` an empty
+  pattern matches only where both neighbours are non-word or absent, such
+  as an empty line, so `-v` counts the other lines.
+- **The folding path does not use `repe cmpsb`.** It compares raw bytes, so
+  `-i` uses a `lodsb` loop that lowercases both bytes in registers. The
+  buffer is never written, so `-i` prints the original case.
+- **Table index after `repne scasb`.** A hit also decrements `ecx`, so the
+  index is `flag_count - ecx - 1`, not `flag_count - ecx`. Reading `ecx`
+  directly sets the wrong flag bit. `args.asm` does it with a `neg`/`add`
+  pair.
+- **Flags may come after the pattern, and `-` alone is positional.** Every
+  token is checked for a leading `-`, wherever it sits, so `cat -n file`
+  works. A third positional returns -1.
+- **`line_matches` saves registers with `pusha`.** It is simpler than
+  saving only `ebx`, `esi` and `edi`, and the contract test passes. It
+  costs a few extra pushes per line.
