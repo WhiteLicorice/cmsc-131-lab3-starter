@@ -54,34 +54,48 @@
 segment .text
         global  _int_to_dec
 
+; int int_to_dec(int n, char *out)
+;   Writes n as decimal text into out. Returns the number of bytes written.
+;   Example: 305 -> "305", returns 3. 0 -> "0", returns 1.
+;
+; Registers:
+;   eax = n, then the quotient
+;   ebx = 10, the divisor
+;   ecx = digit count
+;   edx = remainder (the current digit)
+;   edi = next output byte
 _int_to_dec:
-        enter   0,0
-        push    ebx
+        enter   0,0                     ; set up the stack frame
+        push    ebx                     ; save callee-saved registers
         push    edi
 
-        mov     eax, [ebp+8]            ; n (then the quotient)
-        mov     edi, [ebp+12]           ; next output byte
-        mov     ebx, 10
-        xor     ecx, ecx                ; digit count
+        mov     eax, [ebp+8]            ; eax = n
+        mov     edi, [ebp+12]           ; edi = out
+        mov     ebx, 10                 ; divisor
+        xor     ecx, ecx                ; digit count = 0
 
+; Loop: divide by 10, push each remainder (digits come out backwards)
+; Tested at the bottom so n = 0 still gives one digit
 .collect_digits:
-        xor     edx, edx                ; clear the high half of the dividend
-        div     ebx
-        add     dl, '0'
-        push    edx                     ; least significant digit first
-        inc     ecx
-        test    eax, eax
-        jnz     .collect_digits         ; also collect one digit for n == 0
+        xor     edx, edx                ; clear edx before div
+        div     ebx                     ; eax = n / 10, edx = n % 10
+        add     dl, '0'                 ; digit to ASCII
+        push    edx                     ; push it, the stack reverses the order
+        inc     ecx                     ; count++
+        test    eax, eax                ; quotient is 0?
+        jnz     .collect_digits         ; no: more digits
 
-        mov     eax, ecx                ; save the byte count for the return
+        mov     eax, ecx                ; return value = digit count
+
+; Loop: pop the digits back, most significant first
 .write_digits:
-        pop     edx                     ; most significant digit first
-        mov     [edi], dl
-        inc     edi
-        dec     ecx
-        jnz     .write_digits
+        pop     edx                     ; edx = next digit
+        mov     [edi], dl               ; write it to out
+        inc     edi                     ; advance output pointer
+        dec     ecx                     ; one less digit to write
+        jnz     .write_digits           ; more left: repeat
 
-        pop     edi
+        pop     edi                     ; restore callee-saved registers
         pop     ebx
-        leave
+        leave                           ; tear down the stack frame
         ret

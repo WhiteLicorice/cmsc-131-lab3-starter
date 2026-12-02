@@ -2,10 +2,6 @@
 ; match.asm - line_matches, substring search with case folding and word
 ; boundaries. Callable from C.
 ;
-; This is your starting point: it assembles and links as-is, so the build
-; works before you write any code. Right now it always returns 0 (no
-; match), which makes rengrep print nothing. Your job is to replace that
-; with the search described below.
 ;
 ; The contract, from driver.c:
 ;
@@ -63,132 +59,133 @@
 segment .text
         global  _line_matches
 
+; int line_matches(char *line, int linelen, char *pat, int patlen,
+;                  int fold, int whole)
+;   Returns 1 if pat occurs in line, else 0.
+;   fold  != 0: ignore case (compare without changing the buffer)
+;   whole != 0: the match must be a whole word
+;
+; Registers:
+;   ebx = line
+;   edx = start, the position being tried
+;   esi, edi, ecx = used by the compare (pattern, line, count)
+;   [ebp-4] = last start = linelen - patlen
 _line_matches:
-        enter   4,0             ; [ebp-4] = last start
-        pusha
+        enter   4,0                     ; stack frame with 1 local
+        pusha                           ; save all registers
+        cld                             ; string ops must move upward
 
-        ;
-        ; Substring search, then the word-boundary check when whole != 0.
-        ; Registers: ebx = line, edx = current start. The last start lives
-        ; in [ebp-4] so eax/ecx stay free for the folding loop.
-        ;
-        cld                     ; string ops must advance upward
+        mov     ebx, [ebp+8]            ; ebx = line
+        mov     eax, [ebp+12]           ; eax = linelen
+        sub     eax, [ebp+20]           ; eax = linelen - patlen
+        jl      .nomatch                ; negative (signed): pat longer than line
+        mov     [ebp-4], eax            ; last start = linelen - patlen
 
-        mov     ebx, [ebp+8]    ; ebx = line
-        mov     eax, [ebp+12]   ; eax = linelen
-        sub     eax, [ebp+20]   ; eax = last start = linelen - patlen
-        jl      .nomatch        ; signed: pat longer than line, skip the scan
-        mov     [ebp-4], eax
+        xor     edx, edx                ; start = 0
 
-        xor     edx, edx        ; edx = start, begin at offset 0
+; Loop over every start position, from 0 to last start
 .scan:
-        cmp     edx, [ebp-4]
-        jg      .nomatch        ; signed: past the last possible start
-        mov     esi, [ebp+16]   ; esi = pat (reset, the compare moves it)
-        lea     edi, [ebx+edx]  ; edi = line + start
-        mov     ecx, [ebp+20]   ; ecx = patlen (reset, the compare uses it up)
-        cmp     dword [ebp+24], 0
-        jne     .fold           ; fold != 0: take the folding path
+        cmp     edx, [ebp-4]            ; start > last start?
+        jg      .nomatch                ; yes (signed): tried every position
+        mov     esi, [ebp+16]           ; esi = pat (compare moves it, so reset)
+        lea     edi, [ebx+edx]          ; edi = line + start
+        mov     ecx, [ebp+20]           ; ecx = patlen (compare uses it up)
+        cmp     dword [ebp+24], 0       ; fold == 0?
+        jne     .fold                   ; no: use the folding path
 
-        test    ecx, ecx        ; patlen 0 -> ZF=1, so empty pat matches
-        repe    cmpsb           ; compare while equal and ecx != 0
-        je      .matched        ; ZF=1: all patlen bytes were equal
-        jmp     .next
+        ; Normal path: compare patlen bytes with repe cmpsb
+        test    ecx, ecx                ; patlen = 0 sets ZF, so empty pat matches
+        repe    cmpsb                   ; repeat while bytes are equal
+        je      .matched                ; ZF = 1: all bytes were equal
+        jmp     .next                   ; mismatch: try the next start
 
-        ; Folding path: repe cmpsb compares raw bytes, so compare one byte
-        ; at a time, lowercasing both sides in registers only. The buffer
-        ; is never written, so the original line is still what gets printed.
+; Folding path: cmpsb compares raw bytes, so compare byte by byte,
+; lowercasing in registers only. The buffer is never written.
 .fold:
-        test    ecx, ecx
-        jz      .matched        ; guard: the loop below compares before it
-                                ; checks the count, so patlen 0 skips it
+        test    ecx, ecx                ; patlen = 0?
+        jz      .matched                ; yes: the loop below would read a byte
+
+; Loop over each pattern byte
 .fold_loop:
-        lodsb                   ; al = pat byte, esi++
-        mov     ah, [edi]       ; ah = line byte
-        inc     edi
-        cmp     al, 'A'
-        jb      .al_done
-        cmp     al, 'Z'
-        ja      .al_done
-        add     al, 32          ; 'A'-'Z' -> 'a'-'z'
+        lodsb                           ; al = pattern byte, esi++
+        mov     ah, [edi]               ; ah = line byte
+        inc     edi                     ; edi++
+        cmp     al, 'A'                 ; below 'A'?
+        jb      .al_done                ; yes: not uppercase
+        cmp     al, 'Z'                 ; above 'Z'?
+        ja      .al_done                ; yes: not uppercase
+        add     al, 32                  ; uppercase to lowercase
 .al_done:
-        cmp     ah, 'A'
+        cmp     ah, 'A'                 ; same fold for the line byte
         jb      .ah_done
         cmp     ah, 'Z'
         ja      .ah_done
         add     ah, 32
 .ah_done:
-        cmp     al, ah
-        jne     .next           ; mismatch: try the next start
-        loop    .fold_loop      ; ecx--, repeat until all bytes matched
-                                ; falls through to .matched
+        cmp     al, ah                  ; folded bytes equal?
+        jne     .next                   ; no: try the next start
+        loop    .fold_loop              ; ecx--, repeat until ecx = 0
+                                        ; all bytes equal: fall into .matched
 
-        ; Word-boundary check, shared by both paths. edx = start of the
-        ; match. It is a whole word when:
-        ;   start == 0, or line[start-1] is not a word char, and
-        ;   start+patlen == linelen, or line[start+patlen] is not a word char
-        ; A failed check is not the end: .next tries later starts, since a
-        ; later position may still be a whole word. The empty pattern goes
-        ; through the same rule: on an empty line start 0 passes both
-        ; sides, on "a b" every start has a word char on one side.
+; A match was found at edx. If -w, check the characters around it.
+; Whole word = (start is 0 OR byte before is not a word char) AND
+;              (match ends the line OR byte after is not a word char)
+; A failed check does not stop the search: .next tries later starts.
 .matched:
-        cmp     dword [ebp+28], 0
-        je      .found          ; whole == 0: any match counts
+        cmp     dword [ebp+28], 0       ; whole == 0?
+        je      .found                  ; yes: any match counts
 
-        test    edx, edx
-        jz      .check_after    ; start 0: nothing before, side passes
-        mov     al, [ebx+edx-1] ; al = byte before the match
+        test    edx, edx                ; start = 0?
+        jz      .check_after            ; yes: nothing before, this side passes
+        mov     al, [ebx+edx-1]         ; al = byte before the match
         call    is_word
-        jc      .next           ; word char before: not a whole word
+        jc      .next                   ; word char before: not a whole word
 
 .check_after:
         mov     eax, edx
-        add     eax, [ebp+20]   ; eax = start + patlen, one past the match
-        cmp     eax, [ebp+12]
-        je      .found          ; match ends the line: nothing after
-        mov     al, [ebx+eax]   ; al = byte after the match
+        add     eax, [ebp+20]           ; eax = start + patlen (just past match)
+        cmp     eax, [ebp+12]           ; equals linelen?
+        je      .found                  ; yes: match ends the line, this side passes
+        mov     al, [ebx+eax]           ; al = byte after the match
         call    is_word
-        jc      .next           ; word char after: not a whole word
+        jc      .next                   ; word char after: not a whole word
 
 .found:
-        popa                    ; restore ebx, esi, edi
-        mov     eax, 1          ; return 1: match
+        popa                            ; restore registers
+        mov     eax, 1                  ; return 1 (match)
         leave
         ret
 
 .next:
-        inc     edx             ; try the next start
-        jmp     .scan
+        inc     edx                     ; start++
+        jmp     .scan                   ; try the next position
 
 .nomatch:
-        popa
-        mov     eax, 0
+        popa                            ; restore registers
+        mov     eax, 0                  ; return 0 (no match)
         leave
         ret
 
-;
-; is_word: CF = 1 if al is a word character (A-Z, a-z, 0-9, _), else
-; CF = 0. Internal helper, not exported. Reads al only, changes no
-; register besides the flags.
-;
+; is_word: sets CF = 1 if al is a word char (A-Z, a-z, 0-9, _), else CF = 0.
+; Internal helper. Reads al only, changes only the flags.
 is_word:
-        cmp     al, '_'
+        cmp     al, '_'                 ; underscore?
         je      .yes
-        cmp     al, '0'
+        cmp     al, '0'                 ; below '0'? not a word char
         jb      .no
-        cmp     al, '9'
+        cmp     al, '9'                 ; '0'-'9'?
         jbe     .yes
-        cmp     al, 'A'
+        cmp     al, 'A'                 ; between '9' and 'A'? not a word char
         jb      .no
-        cmp     al, 'Z'
+        cmp     al, 'Z'                 ; 'A'-'Z'?
         jbe     .yes
-        cmp     al, 'a'
+        cmp     al, 'a'                 ; between 'Z' and 'a'? not a word char
         jb      .no
-        cmp     al, 'z'
+        cmp     al, 'z'                 ; 'a'-'z'?
         jbe     .yes
 .no:
-        clc
+        clc                             ; CF = 0: not a word char
         ret
 .yes:
-        stc
+        stc                             ; CF = 1: word char
         ret
