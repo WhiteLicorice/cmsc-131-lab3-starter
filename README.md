@@ -78,6 +78,9 @@ needs. Leave the rest of this file as it is.
 - **`line_matches` (`match.asm`):** 
 line_matches receives a line `(line)`, its length `(linelen)`, a pattern `(pat)`, its length `(patlen)`, and the -i and -w settings. It scans each possible position in the line and compares the pattern with the line using repe cmpsb. For -i, it compares lowercase values without changing the original text. For -w, it checks the characters before and after the match. It returns 1 for a valid match and 0 otherwise, while preserving the required registers
 
+- **`int_to_dec` (`fmt.asm`):**
+int_to_dec receives a number (`n`) and an output buffer (`out`). It divides n by 10 repeatedly, turning each remainder into an ASCII digit with `add dl, '0'` and pushing it onto the stack. Since the remainders come out least significant first, popping them returns the digits in the right order, and `stosb` writes each one to `out`, with `cld` set first so `edi` moves forward. The loop is bottom-tested, so 0 still produces one digit. It returns the number of digits written, saved in a local at `[ebp-4]` because popa overwrites eax, and it preserves `ebx`, `esi`, and `edi` with `pusha/popa.`
+
 ### Problem analysis
 
 The five flags and what each one does. What the oracle is, and what
