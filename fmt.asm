@@ -77,7 +77,7 @@ digit_loop:                     ; test is at the bottom, so at least one digit i
         jne     digit_loop
 
         mov     [ebp-4], ecx    ; save the count before popa wipes ecx/eax
-        cld
+        cld                     ; stosb must move edi forward
 
 pop_loop:                       ; most significant digit pops first
         pop     eax
@@ -86,10 +86,5 @@ pop_loop:                       ; most significant digit pops first
 
         popa
         mov     eax, [ebp-4]    ; byte count, read after popa
-        leave
-        ret
-
-        popa
-        mov     eax, 0
         leave
         ret
