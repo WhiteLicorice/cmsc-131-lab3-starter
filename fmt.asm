@@ -60,16 +60,34 @@ segment .text
         global  _int_to_dec
 
 _int_to_dec:
-        enter   0,0
-        pusha
+        enter   4,0             ; one local at [ebp-4] for the count
+        pusha                   ; saves ebx, esi, edi for the caller
 
-        ;
-        ; TODO: convert.
-        ;
-        ; The loop above is the manual's. Your job is to make it write
-        ; into out (which is [ebp+12]) and return the digit count in eax.
-        ; The pop loop writes one byte per digit to out[0..count-1].
-        ;
+        mov     eax, [ebp+8]    ; n
+        mov     edi, [ebp+12]   ; out
+        mov     ebx, 10
+        xor     ecx, ecx        ; digit count
+digit_loop:                     ; test is at the bottom, so at least one digit is always emitted
+        mov     edx, 0
+        div     ebx             ; eax = quotient, edx = remainder
+        add     dl, '0'         ; remainder 0-9 to its ASCII digit
+        push    edx             ; least significant digit pushed first
+        inc     ecx
+        cmp     eax, 0                  
+        jne     digit_loop
+
+        mov     [ebp-4], ecx    ; save the count before popa wipes ecx/eax
+        cld
+
+pop_loop:                       ; most significant digit pops first
+        pop     eax
+        stosb                   ; write digit in al to [edi], advance edi
+        loop    pop_loop
+
+        popa
+        mov     eax, [ebp-4]    ; byte count, read after popa
+        leave
+        ret
 
         popa
         mov     eax, 0
