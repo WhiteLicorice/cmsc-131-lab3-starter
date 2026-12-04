@@ -1,0 +1,5 @@
+the cat sat
+concatenate
+a_cat_b
+cat1 and 1cat
+ cat 

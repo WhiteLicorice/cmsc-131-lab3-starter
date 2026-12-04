@@ -1,0 +1,2 @@
+cat at the start
+ends with cat
