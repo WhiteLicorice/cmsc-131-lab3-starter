@@ -2,8 +2,8 @@
 ; match.asm - line_matches, substring search with case folding and word
 ; boundaries. Callable from C.
 ;
-; Step 1 implements case-sensitive substring search. Case folding and
-; whole-word boundaries are still pending; fold and whole are not used yet.
+; Implements exact and ASCII case-insensitive substring search.
+; Whole-word boundaries are still pending; whole is not used yet.
 ;
 ; The contract, from driver.c:
 ;
@@ -85,10 +85,66 @@ _line_matches:
         mov     edi, [ebp+16]
         mov     ecx, [ebp+20]
 
+        cmp     dword [ebp+24], 0
+
+        jne     .fold_candidate
+
         ; With zero bytes, REPE does nothing. Set ZF for the empty match.
         test    ecx, ecx
         repe    cmpsb
         je      .found
+
+        jmp     .advance_candidate
+
+.fold_candidate:
+        ; An empty pattern matches without reading either buffer.
+        test    ecx, ecx
+
+        jz      .found
+
+.fold_compare:
+        mov     al, [esi]
+
+        mov     ah, [edi]
+
+        ; Fold only ASCII uppercase letters, keeping source bytes intact.
+        cmp     al, 'A'
+
+        jb      .line_folded
+
+        cmp     al, 'Z'
+
+        ja      .line_folded
+
+        add     al, 32
+
+.line_folded:
+        cmp     ah, 'A'
+
+        jb      .pattern_folded
+
+        cmp     ah, 'Z'
+
+        ja      .pattern_folded
+
+        add     ah, 32
+
+.pattern_folded:
+        cmp     al, ah
+
+        jne     .advance_candidate
+
+        inc     esi
+
+        inc     edi
+
+        dec     ecx
+
+        jnz     .fold_compare
+
+        jmp     .found
+
+.advance_candidate:
         inc     ebx
         jmp     .next_candidate
 
