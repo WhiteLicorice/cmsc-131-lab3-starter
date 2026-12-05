@@ -2,10 +2,8 @@
 ; match.asm - line_matches, substring search with case folding and word
 ; boundaries. Callable from C.
 ;
-; This is your starting point: it assembles and links as-is, so the build
-; works before you write any code. Right now it always returns 0 (no
-; match), which makes rengrep print nothing. Your job is to replace that
-; with the search described below.
+; Step 1 implements case-sensitive substring search. Case folding and
+; whole-word boundaries are still pending; fold and whole are not used yet.
 ;
 ; The contract, from driver.c:
 ;
@@ -65,25 +63,46 @@ segment .text
 
 _line_matches:
         enter   0,0
-        pusha
 
-        ;
-        ; TODO: search.
-        ;
-        ; The loop the manual describes:
-        ;
-        ;   for start = 0 to linelen - patlen:
-        ;       compare patlen bytes at line+start against pat
-        ;       if equal: check word boundaries if whole
-        ;                 return 1 if they pass
-        ;   return 0
-        ;
-        ; The fast path (fold == 0) uses repe cmpsb. The folding path
-        ; compares a byte at a time, folding both sides in a register.
-        ; Both need cld first.
-        ;
+        push    ebx
+        push    esi
+        push    edi
+        cld
 
-        popa
-        mov     eax, 0
+        ; EDX holds the last start that leaves room for the entire pattern.
+        mov     edx, [ebp+12]
+        sub     edx, [ebp+20]
+        xor     ebx, ebx               ; candidate start offset
+
+.next_candidate:
+        ; A signed bound also rejects a pattern longer than the line.
+        cmp     ebx, edx
+        jg      .not_found
+
+        ; CMPSB advances both pointers, so reset them for each candidate.
+        mov     esi, [ebp+8]
+        add     esi, ebx
+        mov     edi, [ebp+16]
+        mov     ecx, [ebp+20]
+
+        ; With zero bytes, REPE does nothing. Set ZF for the empty match.
+        test    ecx, ecx
+        repe    cmpsb
+        je      .found
+        inc     ebx
+        jmp     .next_candidate
+
+.found:
+        mov     eax, 1
+        jmp     .done
+
+.not_found:
+        xor     eax, eax
+
+.done:
+        pop     edi
+        pop     esi
+        pop     ebx
+
         leave
         ret
