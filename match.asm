@@ -2,8 +2,8 @@
 ; match.asm - line_matches, substring search with case folding and word
 ; boundaries. Callable from C.
 ;
-; Implements exact and ASCII case-insensitive substring search.
-; Whole-word boundaries are still pending; whole is not used yet.
+; Implements exact and ASCII case-insensitive substring search, with
+; optional whole-word boundaries.
 ;
 ; The contract, from driver.c:
 ;
@@ -92,7 +92,7 @@ _line_matches:
         ; With zero bytes, REPE does nothing. Set ZF for the empty match.
         test    ecx, ecx
         repe    cmpsb
-        je      .found
+        je      .check_boundaries
 
         jmp     .advance_candidate
 
@@ -100,7 +100,7 @@ _line_matches:
         ; An empty pattern matches without reading either buffer.
         test    ecx, ecx
 
-        jz      .found
+        jz      .check_boundaries
 
 .fold_compare:
         mov     al, [esi]
@@ -142,6 +142,47 @@ _line_matches:
 
         jnz     .fold_compare
 
+        jmp     .check_boundaries
+
+.check_boundaries:
+        cmp     dword [ebp+28], 0
+
+        je      .found
+
+        ; Rebuild the line base: either comparison path advanced ESI.
+        mov     esi, [ebp+8]
+
+        ; At offset zero, the left boundary is absent and therefore valid.
+        test    ebx, ebx
+
+        jz      .check_right_boundary
+
+        mov     al, [esi+ebx-1]
+
+        call    .is_word
+
+        test    eax, eax
+
+        jnz     .advance_candidate
+
+.check_right_boundary:
+        mov     ecx, ebx
+
+        add     ecx, [ebp+20]          ; offset immediately after the match
+
+        ; At linelen, the right boundary is absent. Do not read past it.
+        cmp     ecx, [ebp+12]
+
+        je      .found
+
+        mov     al, [esi+ecx]
+
+        call    .is_word
+
+        test    eax, eax
+
+        jnz     .advance_candidate
+
         jmp     .found
 
 .advance_candidate:
@@ -161,4 +202,45 @@ _line_matches:
         pop     ebx
 
         leave
+        ret
+
+; Classify the byte in AL. Return 1 for ASCII letters, digits, or '_',
+; otherwise 0. Only EAX and flags change; the search state stays intact.
+.is_word:
+        cmp     al, '_'
+
+        je      .word_byte
+
+        cmp     al, '0'
+
+        jb      .non_word_byte
+
+        cmp     al, '9'
+
+        jbe     .word_byte
+
+        cmp     al, 'A'
+
+        jb      .non_word_byte
+
+        cmp     al, 'Z'
+
+        jbe     .word_byte
+
+        cmp     al, 'a'
+
+        jb      .non_word_byte
+
+        cmp     al, 'z'
+
+        jbe     .word_byte
+
+.non_word_byte:
+        xor     eax, eax
+
+        ret
+
+.word_byte:
+        mov     eax, 1
+
         ret
